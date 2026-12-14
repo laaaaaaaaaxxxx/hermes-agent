@@ -817,6 +817,9 @@ export function TextInput({
   // and the next keystroke share one read). They replay once the value-sync effect has applied
   // the parent's answer, so they edit the next draft instead of the submitted one.
   const postSubmitKeys = useRef<null | Parameters<InputHandler>[]>(null)
+  // An Enter that arrives while a paste is still landing waits for it, so it submits the pasted text.
+  const pastesInFlight = useRef(0)
+  const keysBehindPaste = useRef<null | Parameters<InputHandler>[]>(null)
   const handleInputRef = useRef<InputHandler>(() => {})
   const fwdDel = useFwdDelete(focus)
   const termFocus = useTerminalFocus()
@@ -1239,6 +1242,7 @@ export function TextInput({
 
     if (isPasteResultPromise(h)) {
       const fallbackText = e.text
+      pastesInFlight.current += 1
 
       void h
         .then(result => {
@@ -1263,6 +1267,17 @@ export function TextInput({
           }
         })
         .catch(() => {})
+        .finally(() => {
+          pastesInFlight.current -= 1
+
+          if (pastesInFlight.current) {
+            return
+          }
+
+          const held = keysBehindPaste.current
+          keysBehindPaste.current = null
+          held?.forEach(([inp, k, event]) => handleInputRef.current(inp, k, event))
+        })
 
       return true
     }
@@ -1433,8 +1448,17 @@ export function TextInput({
   // Holds keys while a submit is pending. The replay goes through this gate too, so a replayed
   // Enter queues the keys after it until its own submit has been answered.
   const queueAfterSubmit = (handler: InputHandler): InputHandler =>
-    (handleInputRef.current = (inp, k, event) =>
-      postSubmitKeys.current ? void postSubmitKeys.current.push([inp, k, event]) : handler(inp, k, event))
+    (handleInputRef.current = (inp, k, event) => {
+      if (postSubmitKeys.current) {
+        return void postSubmitKeys.current.push([inp, k, event])
+      }
+
+      if (keysBehindPaste.current || (pastesInFlight.current && k.return)) {
+        return void (keysBehindPaste.current ??= []).push([inp, k, event])
+      }
+
+      handler(inp, k, event)
+    })
 
   useInput(
     queueAfterSubmit((inp: string, k: Key, event: InputEvent) => {

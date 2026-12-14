@@ -73,6 +73,7 @@ function mount() {
 
   const stdin = new FakeInput()
   const stdout = Object.assign(new PassThrough(), { columns: 100, isTTY: false, rows: 24 })
+  const submits: string[] = []
   let composer!: ReturnType<typeof useComposerState>
 
   function Harness() {
@@ -86,6 +87,14 @@ function mount() {
           composer.actions.setInput(value)
         }}
         onPaste={composer.actions.handleTextPaste}
+        onSubmit={text => {
+          submits.push(text)
+
+          // As useSubmission: a blank Enter is ignored, a sent message clears the composer.
+          if (text.trim()) {
+            composer.actions.clearIn()
+          }
+        }}
         value={composer.state.input}
       />
     )
@@ -107,6 +116,7 @@ function mount() {
     held,
     request,
     stdin,
+    submits,
     get composer() {
       return composer
     },
@@ -194,6 +204,25 @@ it('a second paste in the middle of the draft lands right after the first, not o
   await settle()
 
   expect(h.composer.state.input).toBe('abXYcdef')
+})
+
+it('an Enter in the same read as a text paste submits the pasted text', async () => {
+  for (const draft of ['', 'old ']) {
+    const h = mount()
+    await settle()
+
+    if (draft) {
+      h.composer.actions.setInput(draft)
+      await settle()
+    }
+
+    // Warp's rich input writes the paste and its submit back to back; they arrive as one read.
+    h.stdin.send('\x1b[200~pasted\x1b[201~\r')
+    await settle()
+
+    expect(h.submits).toEqual([`${draft}pasted`])
+    expect(h.composer.state.input).toBe('')
+  }
 })
 
 // Lets every promise continuation run without yielding a macrotask, so Ink
